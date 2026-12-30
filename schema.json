@@ -1,0 +1,6 @@
+{
+  "users": ["id", "username", "password_hash", "email", "role", "api_key", "reset_token"],
+  "accounts": ["id", "user_id", "number", "balance", "created_at"],
+  "transfers": ["id", "source", "target", "amount", "note", "status", "created_at"],
+  "audit": ["id", "actor", "action", "created_at"]
+}
