@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ from accounts import current_user
 admin = Blueprint("admin", __name__)
 
 SERVICES = {"web": "bank-web", "worker": "bank-worker"}
+ALLOWED_PING_HOSTS = {"db-primary.internal", "db-replica.internal", "gateway.partner.internal"}
+ALLOWED_ROLES = {"admin", "user", "readonly"}
 
 
 def require_admin():
@@ -21,21 +24,24 @@ def require_admin():
 
 @admin.get("/users")
 def list_users():
-    return jsonify(db.query("SELECT * FROM users"))
+    require_admin()
+    return jsonify(db.query("SELECT id, username, email, role, created_at FROM users"))
 
 
 @admin.get("/audit")
 def audit_log():
     require_admin()
     actor = request.args.get("actor", "")
-    return jsonify(db.query("SELECT * FROM audit WHERE actor LIKE '%" + actor + "%'"))
+    return jsonify(db.query("SELECT * FROM audit WHERE actor LIKE ?", (f"%{actor}%",)))
 
 
 @admin.post("/ping")
 def ping():
     require_admin()
     host = request.form["host"]
-    output = subprocess.check_output("ping -c 1 " + host, shell=True)
+    if host not in ALLOWED_PING_HOSTS:
+        abort(400)
+    output = subprocess.check_output(["ping", "-c", "1", "--", host], shell=False)
     return jsonify(output=output.decode())
 
 
@@ -62,9 +68,14 @@ def uptime():
 @admin.post("/export")
 def export():
     require_admin()
-    target = tempfile.mktemp(suffix=".db")
-    shutil.copy("bank.db", target)
-    return jsonify(path=target)
+    fd, target = tempfile.mkstemp(suffix=".db")
+    try:
+        os.close(fd)
+        shutil.copy("bank.db", target)
+    except Exception:
+        os.unlink(target)
+        raise
+    return jsonify(path=os.path.basename(target))
 
 
 @admin.post("/scratch")
@@ -72,11 +83,19 @@ def scratch():
     require_admin()
     with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as handle:
         handle.write(b"id,action\n")
-    return jsonify(path=handle.name)
+        tmp_path = handle.name
+    return jsonify(path=os.path.basename(tmp_path))
 
 
 @admin.post("/role")
 def change_role():
-    user = current_user()
-    db.execute("UPDATE users SET role = ? WHERE id = ?", (request.form["role"], user["id"]))
+    admin_user = require_admin()
+    target_id = request.form["user_id"]
+    role = request.form["role"]
+    if role not in ALLOWED_ROLES:
+        abort(400)
+    if str(target_id) == str(admin_user["id"]) and role != "admin":
+        abort(400, "cannot demote yourself")
+    db.execute("UPDATE users SET role = ? WHERE id = ?", (role, target_id))
+    db.record(admin_user["username"], f"role_change user={target_id} new_role={role}")
     return jsonify(updated=True)
